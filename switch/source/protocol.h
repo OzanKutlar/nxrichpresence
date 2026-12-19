@@ -1,40 +1,40 @@
-#ifndef NXRPC_PROTOCOL_H
-#define NXRPC_PROTOCOL_H
+#ifndef NXRICHPRESENCE_PROTOCOL_H
+#define NXRICHPRESENCE_PROTOCOL_H
 
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
-#define NXRPC_PORT         5489
-#define NXRPC_MAGIC        "NXRPC1"
-#define NXRPC_MAGIC_LEN    6
-#define NXRPC_PROBE        "NXRPC?"
-#define NXRPC_PROBE_LEN    6
-#define NXRPC_VERSION      1
-#define NXRPC_MAX_NAME_LEN 256
-#define NXRPC_HEADER_SIZE  18
-#define NXRPC_PACKET_SIZE  (NXRPC_HEADER_SIZE + NXRPC_MAX_NAME_LEN)
+#define NXRP_PORT         5489
+#define NXRP_MAGIC        "NXRP01"
+#define NXRP_MAGIC_LEN    6
+#define NXRP_PROBE        "NXRP0?"
+#define NXRP_PROBE_LEN    6
+#define NXRP_VERSION      1
+#define NXRP_MAX_NAME_LEN 256
+#define NXRP_HEADER_SIZE  18
+#define NXRP_PACKET_SIZE  (NXRP_HEADER_SIZE + NXRP_MAX_NAME_LEN)
 
-enum NxrpcState {
-    NXRPC_STATE_IDLE     = 0,
-    NXRPC_STATE_PLAYING  = 1,
-    NXRPC_STATE_SLEEPING = 2
+enum NxrpState {
+    NXRP_STATE_IDLE     = 0,
+    NXRP_STATE_PLAYING  = 1,
+    NXRP_STATE_SLEEPING = 2
 };
 
 typedef struct __attribute__((packed)) {
-    char     magic[NXRPC_MAGIC_LEN];
+    char     magic[NXRP_MAGIC_LEN];
     uint8_t  version;
     uint8_t  state;
     uint64_t title_id;
     uint16_t name_len;
-    char     name[NXRPC_MAX_NAME_LEN];
-} NxrpcPacket;
+    char     name[NXRP_MAX_NAME_LEN];
+} NxrpPacket;
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert(sizeof(NxrpcPacket) == NXRPC_PACKET_SIZE, "NxrpcPacket must be 274 bytes");
+_Static_assert(sizeof(NxrpPacket) == NXRP_PACKET_SIZE, "NxrpPacket must be 274 bytes");
 #endif
 
-static inline size_t nxrpc_utf8_clamped_len(const char *str, size_t max_bytes) {
+static inline size_t nxrp_utf8_clamped_len(const char *str, size_t max_bytes) {
     if (str == NULL || max_bytes == 0) {
         return 0;
     }
@@ -73,28 +73,28 @@ static inline size_t nxrpc_utf8_clamped_len(const char *str, size_t max_bytes) {
     return len;
 }
 
-static inline void nxrpc_encode_packet(uint8_t out[NXRPC_PACKET_SIZE],
-                                       uint8_t state,
-                                       uint64_t title_id,
-                                       const char *name) {
-    memset(out, 0, NXRPC_PACKET_SIZE);
-    memcpy(out, NXRPC_MAGIC, NXRPC_MAGIC_LEN);
-    out[6] = NXRPC_VERSION;
-    out[7] = (state <= NXRPC_STATE_SLEEPING) ? state : NXRPC_STATE_IDLE;
+static inline void nxrp_encode_packet(uint8_t out[NXRP_PACKET_SIZE],
+                                      uint8_t state,
+                                      uint64_t title_id,
+                                      const char *name) {
+    memset(out, 0, NXRP_PACKET_SIZE);
+    memcpy(out, NXRP_MAGIC, NXRP_MAGIC_LEN);
+    out[6] = NXRP_VERSION;
+    out[7] = (state <= NXRP_STATE_SLEEPING) ? state : NXRP_STATE_IDLE;
 
-    uint64_t tid = (out[7] == NXRPC_STATE_PLAYING) ? title_id : 0u;
+    uint64_t tid = (out[7] == NXRP_STATE_PLAYING) ? title_id : 0u;
     for (size_t i = 0; i < 8; i++) {
         out[8 + i] = (uint8_t)((tid >> (i * 8u)) & 0xFFu);
     }
 
-    size_t nlen = (out[7] == NXRPC_STATE_PLAYING)
-                      ? nxrpc_utf8_clamped_len(name, NXRPC_MAX_NAME_LEN)
+    size_t nlen = (out[7] == NXRP_STATE_PLAYING)
+                      ? nxrp_utf8_clamped_len(name, NXRP_MAX_NAME_LEN)
                       : 0u;
     out[16] = (uint8_t)(nlen & 0xFFu);
     out[17] = (uint8_t)((nlen >> 8u) & 0xFFu);
     if (nlen > 0) {
-        memcpy(out + NXRPC_HEADER_SIZE, name, nlen);
+        memcpy(out + NXRP_HEADER_SIZE, name, nlen);
     }
 }
 
-#endif /* NXRPC_PROTOCOL_H */
+#endif /* NXRICHPRESENCE_PROTOCOL_H */

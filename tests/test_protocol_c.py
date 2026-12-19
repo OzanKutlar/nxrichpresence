@@ -1,4 +1,4 @@
-"""Verify C protocol.h encoding matches nxrpc.py byte-for-byte when a host C compiler is available."""
+"""Verify C protocol.h encoding matches nxrichpresence.py byte-for-byte when a host C compiler is available."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import unittest
 
-import nxrpc
+import nxrichpresence
 
 ROOT = Path(__file__).resolve().parent.parent
 PROTOCOL_DIR = ROOT / "switch" / "source"
@@ -19,15 +19,15 @@ C_HARNESS = r"""
 #include "protocol.h"
 
 int main(void) {
-    uint8_t pkt[NXRPC_PACKET_SIZE];
+    uint8_t pkt[NXRP_PACKET_SIZE];
 
-    nxrpc_encode_packet(pkt, NXRPC_STATE_PLAYING, 0x0100F2C0115B6000ULL, "Tears of the Kingdom");
+    nxrp_encode_packet(pkt, NXRP_STATE_PLAYING, 0x0100F2C0115B6000ULL, "Tears of the Kingdom");
     fwrite(pkt, 1, sizeof(pkt), stdout);
 
-    nxrpc_encode_packet(pkt, NXRPC_STATE_IDLE, 0x0100F2C0115B6000ULL, "Ignored");
+    nxrp_encode_packet(pkt, NXRP_STATE_IDLE, 0x0100F2C0115B6000ULL, "Ignored");
     fwrite(pkt, 1, sizeof(pkt), stdout);
 
-    nxrpc_encode_packet(pkt, NXRPC_STATE_SLEEPING, 0x0100F2C0115B6000ULL, "Ignored");
+    nxrp_encode_packet(pkt, NXRP_STATE_SLEEPING, 0x0100F2C0115B6000ULL, "Ignored");
     fwrite(pkt, 1, sizeof(pkt), stdout);
 
     /* 86 copies of 3-byte UTF-8 char (258 bytes) -> must clamp cleanly to 85 chars (255 bytes) */
@@ -38,7 +38,7 @@ int main(void) {
         long_jp[i * 3 + 2] = (char)0xBC;
     }
     long_jp[86 * 3] = '\0';
-    nxrpc_encode_packet(pkt, NXRPC_STATE_PLAYING, 0x0100000000010000ULL, long_jp);
+    nxrp_encode_packet(pkt, NXRP_STATE_PLAYING, 0x0100000000010000ULL, long_jp);
     fwrite(pkt, 1, sizeof(pkt), stdout);
 
     return 0;
@@ -63,16 +63,17 @@ class CProtocolParityTests(unittest.TestCase):
             )
             out = subprocess.run([str(exe)], check=True, capture_output=True).stdout
 
-        self.assertEqual(len(out), nxrpc.NXRPC_PACKET_SIZE * 4)
-        p0 = nxrpc.decode_packet(out[0 : nxrpc.NXRPC_PACKET_SIZE])
-        p1 = nxrpc.decode_packet(out[nxrpc.NXRPC_PACKET_SIZE : nxrpc.NXRPC_PACKET_SIZE * 2])
-        p2 = nxrpc.decode_packet(out[nxrpc.NXRPC_PACKET_SIZE * 2 : nxrpc.NXRPC_PACKET_SIZE * 3])
-        p3 = nxrpc.decode_packet(out[nxrpc.NXRPC_PACKET_SIZE * 3 : nxrpc.NXRPC_PACKET_SIZE * 4])
+        size = nxrichpresence.NXRP_PACKET_SIZE
+        self.assertEqual(len(out), size * 4)
+        p0 = nxrichpresence.decode_packet(out[0:size])
+        p1 = nxrichpresence.decode_packet(out[size : size * 2])
+        p2 = nxrichpresence.decode_packet(out[size * 2 : size * 3])
+        p3 = nxrichpresence.decode_packet(out[size * 3 : size * 4])
 
-        self.assertEqual(p0, nxrpc.SwitchPacket(nxrpc.STATE_PLAYING, 0x0100F2C0115B6000, "Tears of the Kingdom"))
-        self.assertEqual(p1, nxrpc.SwitchPacket(nxrpc.STATE_IDLE, 0, ""))
-        self.assertEqual(p2, nxrpc.SwitchPacket(nxrpc.STATE_SLEEPING, 0, ""))
-        self.assertEqual(p3.state, nxrpc.STATE_PLAYING)
+        self.assertEqual(p0, nxrichpresence.SwitchPacket(nxrichpresence.STATE_PLAYING, 0x0100F2C0115B6000, "Tears of the Kingdom"))
+        self.assertEqual(p1, nxrichpresence.SwitchPacket(nxrichpresence.STATE_IDLE, 0, ""))
+        self.assertEqual(p2, nxrichpresence.SwitchPacket(nxrichpresence.STATE_SLEEPING, 0, ""))
+        self.assertEqual(p3.state, nxrichpresence.STATE_PLAYING)
         self.assertEqual(p3.title_name, "\u30bc" * 85)
 
 

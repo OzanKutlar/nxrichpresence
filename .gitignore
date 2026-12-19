@@ -11,6 +11,7 @@ switch/*.lst
 *.zip
 
 # Local Switch IP config
+.nxrichpresence_switch.json
 .nxrpc_switch.json
 
 # Python

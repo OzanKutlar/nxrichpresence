@@ -94,7 +94,7 @@ class BuildHelpersTests(unittest.TestCase):
 
     def test_config_save_load_forget(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            cfg = Path(tmp) / ".nxrpc_switch.json"
+            cfg = Path(tmp) / ".nxrichpresence_switch.json"
             build.save_switch_config("192.168.1.77", 5001, cfg)
             self.assertEqual(build.load_switch_config(cfg), {"ip": "192.168.1.77", "port": 5001})
             build.forget_switch_config(cfg)
@@ -109,12 +109,12 @@ class PackagingAndDeployTests(unittest.TestCase):
     def test_build_package_contains_atmosphere_layout_and_cli(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            nsp = tmp_path / "nxrpc.nsp"
+            nsp = tmp_path / "nxrichpresence.nsp"
             toolbox = tmp_path / "toolbox.json"
-            cli = tmp_path / "nxrpc.py"
-            out_zip = tmp_path / "dist" / "nxrpc.zip"
+            cli = tmp_path / "nxrichpresence.py"
+            out_zip = tmp_path / "dist" / "nxrichpresence.zip"
             nsp.write_bytes(b"FAKE_NSP")
-            toolbox.write_text('{"name":"nxrpc"}', encoding="utf-8")
+            toolbox.write_text('{"name":"nxrichpresence"}', encoding="utf-8")
             cli.write_text("print('ok')\n", encoding="utf-8")
 
             result = build.build_package(nsp, toolbox, cli, out_zip)
@@ -125,17 +125,17 @@ class PackagingAndDeployTests(unittest.TestCase):
                 self.assertIn(f"{prefix}/exefs.nsp", names)
                 self.assertIn(f"{prefix}/toolbox.json", names)
                 self.assertIn(f"{prefix}/flags/boot2.flag", names)
-                self.assertIn("nxrpc.py", names)
+                self.assertIn("nxrichpresence.py", names)
 
     def test_ftp_deploy_uploads_and_skips_unchanged(self) -> None:
         server = FakeFtp()
         nsp_bytes = b"NSP_DATA_V1"
-        tb_bytes = b'{"name":"nxrpc"}'
+        tb_bytes = b'{"name":"nxrichpresence"}'
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            nsp = tmp_path / "nxrpc.nsp"
+            nsp = tmp_path / "nxrichpresence.nsp"
             tb = tmp_path / "toolbox.json"
-            cfg = tmp_path / ".nxrpc_switch.json"
+            cfg = tmp_path / ".nxrichpresence_switch.json"
             nsp.write_bytes(nsp_bytes)
             tb.write_bytes(tb_bytes)
 

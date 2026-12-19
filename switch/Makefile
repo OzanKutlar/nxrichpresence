@@ -9,7 +9,7 @@ endif
 TOPDIR ?= $(CURDIR)
 include $(DEVKITPRO)/libnx/switch_rules
 
-TARGET   := nxrpc
+TARGET   := nxrichpresence
 BUILD    := build
 SOURCES  := source
 INCLUDES := source

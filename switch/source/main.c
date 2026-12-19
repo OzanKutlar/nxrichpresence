@@ -47,7 +47,7 @@ static UEvent g_sleep_prep_done;
 typedef struct {
     uint8_t state;
     uint64_t tid;
-    char name[NXRPC_MAX_NAME_LEN + 1];
+    char name[NXRP_MAX_NAME_LEN + 1];
 } RunningApp;
 
 typedef struct {
@@ -271,7 +271,7 @@ static int open_udp_socket(void) {
     struct sockaddr_in bind_addr;
     memset(&bind_addr, 0, sizeof(bind_addr));
     bind_addr.sin_family = AF_INET;
-    bind_addr.sin_port = htons(NXRPC_PORT);
+    bind_addr.sin_port = htons(NXRP_PORT);
     bind_addr.sin_addr.s_addr = htonl(INADDR_ANY);
     if (bind(fd, (struct sockaddr *)&bind_addr, sizeof(bind_addr)) < 0) {
         close(fd);
@@ -281,7 +281,7 @@ static int open_udp_socket(void) {
     return fd;
 }
 
-static void lookup_title_name(uint64_t tid, char out_name[NXRPC_MAX_NAME_LEN + 1]) {
+static void lookup_title_name(uint64_t tid, char out_name[NXRP_MAX_NAME_LEN + 1]) {
     out_name[0] = '\0';
 
     if (g_ns_ready) {
@@ -296,7 +296,7 @@ static void lookup_title_name(uint64_t tid, char out_name[NXRPC_MAX_NAME_LEN + 1
             NacpLanguageEntry *entry = NULL;
             if (R_SUCCEEDED(nacpGetLanguageEntry(&g_app_control.nacp, &entry)) &&
                 entry != NULL && entry->name[0] != '\0') {
-                size_t clamped = nxrpc_utf8_clamped_len(entry->name, NXRPC_MAX_NAME_LEN);
+                size_t clamped = nxrp_utf8_clamped_len(entry->name, NXRP_MAX_NAME_LEN);
                 memcpy(out_name, entry->name, clamped);
                 out_name[clamped] = '\0';
                 return;
@@ -304,7 +304,7 @@ static void lookup_title_name(uint64_t tid, char out_name[NXRPC_MAX_NAME_LEN + 1
         }
     }
 
-    snprintf(out_name, NXRPC_MAX_NAME_LEN + 1, "Switch Title (%016llX)", (unsigned long long)tid);
+    snprintf(out_name, NXRP_MAX_NAME_LEN + 1, "Switch Title (%016llX)", (unsigned long long)tid);
 }
 
 static bool poll_running_app(RunningApp *app) {
@@ -312,7 +312,7 @@ static bool poll_running_app(RunningApp *app) {
     uint8_t prev_state = app->state;
 
     if (!g_pmdmnt_ready) {
-        app->state = NXRPC_STATE_IDLE;
+        app->state = NXRP_STATE_IDLE;
         app->tid = 0;
         app->name[0] = '\0';
         return (prev_state != app->state || prev_tid != app->tid);
@@ -323,13 +323,13 @@ static bool poll_running_app(RunningApp *app) {
     if (R_FAILED(pmdmntGetApplicationProcessId(&pid)) ||
         R_FAILED(pmdmntGetProgramId(&tid, pid)) ||
         tid == 0) {
-        app->state = NXRPC_STATE_IDLE;
+        app->state = NXRP_STATE_IDLE;
         app->tid = 0;
         app->name[0] = '\0';
         return (prev_state != app->state || prev_tid != app->tid);
     }
 
-    app->state = NXRPC_STATE_PLAYING;
+    app->state = NXRP_STATE_PLAYING;
     if (tid != prev_tid || app->name[0] == '\0') {
         app->tid = tid;
         lookup_title_name(tid, app->name);
@@ -337,15 +337,15 @@ static bool poll_running_app(RunningApp *app) {
     return (prev_state != app->state || prev_tid != app->tid);
 }
 
-static bool send_packet_to_addr(int fd, const uint8_t pkt[NXRPC_PACKET_SIZE], const struct sockaddr_in *dst) {
+static bool send_packet_to_addr(int fd, const uint8_t pkt[NXRP_PACKET_SIZE], const struct sockaddr_in *dst) {
     if (fd < 0 || dst == NULL) {
         return false;
     }
-    ssize_t sent = sendto(fd, pkt, NXRPC_PACKET_SIZE, 0, (const struct sockaddr *)dst, sizeof(*dst));
-    return sent == NXRPC_PACKET_SIZE;
+    ssize_t sent = sendto(fd, pkt, NXRP_PACKET_SIZE, 0, (const struct sockaddr *)dst, sizeof(*dst));
+    return sent == NXRP_PACKET_SIZE;
 }
 
-static bool broadcast_packet(int fd, const uint8_t pkt[NXRPC_PACKET_SIZE], const LastPeer *peer) {
+static bool broadcast_packet(int fd, const uint8_t pkt[NXRP_PACKET_SIZE], const LastPeer *peer) {
     u32 ip = 0, mask = 0;
     if (fd < 0 || !get_lan_ipv4(&ip, &mask)) {
         return false;
@@ -354,7 +354,7 @@ static bool broadcast_packet(int fd, const uint8_t pkt[NXRPC_PACKET_SIZE], const
     struct sockaddr_in dst;
     memset(&dst, 0, sizeof(dst));
     dst.sin_family = AF_INET;
-    dst.sin_port = htons(NXRPC_PORT);
+    dst.sin_port = htons(NXRP_PORT);
 
     bool any_ok = false;
     if (ip != 0 && mask != 0 && mask != 0xFFFFFFFFu) {
@@ -374,7 +374,7 @@ static bool broadcast_packet(int fd, const uint8_t pkt[NXRPC_PACKET_SIZE], const
     return any_ok;
 }
 
-static void handle_udp_probes(int fd, const uint8_t pkt[NXRPC_PACKET_SIZE], LastPeer *peer) {
+static void handle_udp_probes(int fd, const uint8_t pkt[NXRP_PACKET_SIZE], LastPeer *peer) {
     if (fd < 0) {
         return;
     }
@@ -388,10 +388,10 @@ static void handle_udp_probes(int fd, const uint8_t pkt[NXRPC_PACKET_SIZE], Last
         if (n <= 0) {
             break;
         }
-        if (n == NXRPC_PROBE_LEN &&
+        if (n == NXRP_PROBE_LEN &&
             src.sin_family == AF_INET &&
             src.sin_port != 0 &&
-            memcmp(buf, NXRPC_PROBE, NXRPC_PROBE_LEN) == 0) {
+            memcmp(buf, NXRP_PROBE, NXRP_PROBE_LEN) == 0) {
             (void)send_packet_to_addr(fd, pkt, &src);
             if (peer != NULL) {
                 peer->valid = true;
@@ -414,8 +414,8 @@ int main(int argc, char *argv[]) {
     LastPeer peer;
     memset(&peer, 0, sizeof(peer));
 
-    uint8_t pkt[NXRPC_PACKET_SIZE];
-    nxrpc_encode_packet(pkt, NXRPC_STATE_IDLE, 0, NULL);
+    uint8_t pkt[NXRP_PACKET_SIZE];
+    nxrp_encode_packet(pkt, NXRP_STATE_IDLE, 0, NULL);
 
     uint32_t ticks_since_bcast = HEARTBEAT_TICKS;
     uint32_t ticks_since_retry = INIT_RETRY_TICKS;
@@ -446,7 +446,7 @@ int main(int argc, char *argv[]) {
             }
 
             bool changed = poll_running_app(&app);
-            nxrpc_encode_packet(pkt, app.state, app.tid, app.name);
+            nxrp_encode_packet(pkt, app.state, app.tid, app.name);
 
             handle_udp_probes(sock, pkt, &peer);
 
@@ -478,8 +478,8 @@ int main(int argc, char *argv[]) {
 
         if (g_sleep_pending) {
             g_sleep_pending = false;
-            uint8_t sleep_pkt[NXRPC_PACKET_SIZE];
-            nxrpc_encode_packet(sleep_pkt, NXRPC_STATE_SLEEPING, 0, NULL);
+            uint8_t sleep_pkt[NXRP_PACKET_SIZE];
+            nxrp_encode_packet(sleep_pkt, NXRP_STATE_SLEEPING, 0, NULL);
             (void)broadcast_packet(sock, sleep_pkt, &peer);
             (void)broadcast_packet(sock, sleep_pkt, &peer);
             close_udp_socket(&sock);

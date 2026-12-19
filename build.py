@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test, build, package, and Switch FTP deploy runner for nxrpc."""
+"""Test, build, package, and Switch FTP deploy runner for nxrichpresence."""
 
 from __future__ import annotations
 
@@ -20,12 +20,14 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent
 TITLE_ID = "4200000000000093"
-CONFIG_PATH = ROOT / ".nxrpc_switch.json"
+CONFIG_PATH = ROOT / ".nxrichpresence_switch.json"
+LEGACY_CONFIG_PATH = ROOT / ".nxrpc_switch.json"
 SWITCH_DIR = ROOT / "switch"
-LOCAL_NSP = SWITCH_DIR / "nxrpc.nsp"
+LOCAL_NSP = SWITCH_DIR / "nxrichpresence.nsp"
 LOCAL_TOOLBOX = SWITCH_DIR / "toolbox.json"
+PC_SCRIPT = ROOT / "nxrichpresence.py"
 DIST_DIR = ROOT / "dist"
-DIST_ZIP = DIST_DIR / "nxrpc.zip"
+DIST_ZIP = DIST_DIR / "nxrichpresence.zip"
 REMOTE_CONTENT_DIR = f"/atmosphere/contents/{TITLE_ID}"
 DEFAULT_FTP_PORT = 5000
 FTP_TIMEOUT = 10
@@ -192,7 +194,7 @@ def run_host_tests() -> None:
 def build_package(
     nsp_path: Path = LOCAL_NSP,
     toolbox_path: Path = LOCAL_TOOLBOX,
-    pc_script: Path = ROOT / "nxrpc.py",
+    pc_script: Path = PC_SCRIPT,
     output_zip: Path = DIST_ZIP,
 ) -> Path:
     if not nsp_path.is_file():
@@ -210,7 +212,7 @@ def build_package(
             zf.write(nsp_path, f"{prefix}/exefs.nsp")
             zf.write(toolbox_path, f"{prefix}/toolbox.json")
             zf.writestr(f"{prefix}/flags/boot2.flag", b"")
-            zf.write(pc_script, "nxrpc.py")
+            zf.write(pc_script, pc_script.name)
             readme = ROOT / "README.md"
             if readme.is_file():
                 zf.write(readme, "README.md")
@@ -249,17 +251,19 @@ def validate_port(port: int) -> int:
 
 def load_switch_config(path: Path = CONFIG_PATH, allow_public: bool = False) -> dict[str, object]:
     """Return the remembered {'ip', 'port'}, or {} when missing or unreadable."""
-    if not path.is_file():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return {
-            "ip": validate_ip(data["ip"], allow_public=allow_public),
-            "port": validate_port(data.get("port", DEFAULT_FTP_PORT)),
-        }
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-        print(f"build.py: ignoring unreadable {path.name} ({exc})", file=sys.stderr)
-        return {}
+    candidates = [path, LEGACY_CONFIG_PATH] if path == CONFIG_PATH else [path]
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        try:
+            data = json.loads(candidate.read_text(encoding="utf-8"))
+            return {
+                "ip": validate_ip(data["ip"], allow_public=allow_public),
+                "port": validate_port(data.get("port", DEFAULT_FTP_PORT)),
+            }
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            print(f"build.py: ignoring unreadable {candidate.name} ({exc})", file=sys.stderr)
+    return {}
 
 
 def save_switch_config(ip: str, port: int, path: Path = CONFIG_PATH, allow_public: bool = False) -> None:
@@ -273,10 +277,12 @@ def save_switch_config(ip: str, port: int, path: Path = CONFIG_PATH, allow_publi
 
 
 def forget_switch_config(path: Path = CONFIG_PATH) -> None:
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        pass
+    targets = [path, LEGACY_CONFIG_PATH] if path == CONFIG_PATH else [path]
+    for target in targets:
+        try:
+            target.unlink()
+        except FileNotFoundError:
+            pass
 
 
 def remember_switch(ip: str, port: int, path: Path = CONFIG_PATH, allow_public: bool = False) -> None:
@@ -433,7 +439,7 @@ def run_deploy(
         remember_switch(ip, port, config_path, allow_public=allow_public)
         for remote_path, status in statuses:
             print(f"build.py: {status}: ftp://{ip}:{port}{remote_path}")
-        print("build.py: reboot your Switch (or toggle nxrpc in Ultrahand/toolbox) to activate.")
+        print("build.py: reboot your Switch (or toggle nxrichpresence in Ultrahand/toolbox) to activate.")
         return statuses
     raise RuntimeError(f"No Switch answered after {MAX_IP_ATTEMPTS} attempts; deploy aborted")
 
@@ -441,12 +447,16 @@ def run_deploy(
 def clean_artifacts(devkitpro: Path, jobs: int) -> None:
     if (devkitpro / "libnx/switch_rules").is_file() or wsl_has_devkitpro():
         run_make(["clean"], devkitpro, jobs)
-        return
     for item in (
         ROOT / "build",
         DIST_DIR,
         SWITCH_DIR / "build",
         LOCAL_NSP,
+        SWITCH_DIR / "nxrichpresence.elf",
+        SWITCH_DIR / "nxrichpresence.nso",
+        SWITCH_DIR / "nxrichpresence.npdm",
+        SWITCH_DIR / "nxrichpresence.map",
+        SWITCH_DIR / "nxrpc.nsp",
         SWITCH_DIR / "nxrpc.elf",
         SWITCH_DIR / "nxrpc.nso",
         SWITCH_DIR / "nxrpc.npdm",
@@ -463,7 +473,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--clean", action="store_true", help="Clean build artifacts before building")
     parser.add_argument("--tests-only", action="store_true", help="Run host unit tests without building the sysmodule")
     parser.add_argument("--skip-tests", action="store_true", help="Skip host unit tests")
-    parser.add_argument("--no-package", action="store_true", help="Build switch/nxrpc.nsp without creating dist/nxrpc.zip")
+    parser.add_argument("--no-package", action="store_true", help="Build switch/nxrichpresence.nsp without creating dist/nxrichpresence.zip")
     parser.add_argument("-j", "--jobs", type=int, default=max(1, os.cpu_count() or 1), help="Parallel make jobs")
     parser.add_argument(
         "--switch-ip",

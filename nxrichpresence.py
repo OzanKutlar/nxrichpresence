@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Minimal zero-dependency PC CLI for Nintendo Switch LAN Discord Rich Presence."""
 
 from __future__ import annotations
@@ -18,18 +19,22 @@ import time
 import urllib.parse
 import uuid
 
-NXRPC_PORT = 5489
-NXRPC_MAGIC = b"NXRPC1"
-NXRPC_PROBE = b"NXRPC?"
-NXRPC_VERSION = 1
-NXRPC_MAX_NAME_LEN = 256
-NXRPC_PACKET_FMT = "<6sBBQH256s"
-NXRPC_PACKET_SIZE = struct.calcsize(NXRPC_PACKET_FMT)
+NXRP_PORT = 5489
+NXRP_MAGIC = b"NXRP01"
+NXRP_PROBE = b"NXRP0?"
+NXRP_VERSION = 1
+NXRP_MAX_NAME_LEN = 256
+NXRP_PACKET_FMT = "<6sBBQH256s"
+NXRP_PACKET_SIZE = struct.calcsize(NXRP_PACKET_FMT)
 
 STATE_IDLE = 0
 STATE_PLAYING = 1
 STATE_SLEEPING = 2
 VALID_STATES = frozenset((STATE_IDLE, STATE_PLAYING, STATE_SLEEPING))
+
+ICON_SOURCE_TINFOIL = "tinfoil"
+ICON_SOURCE_NONE = "none"
+TINFOIL_ICON_URL_FMT = "https://tinfoil.media/ti/{tid}/512/512/"
 
 DEFAULT_DISCORD_CLIENT_ID = "1576684866018222313"
 DEFAULT_STATE_TEXT = "Nintendo Switch"
@@ -37,7 +42,8 @@ DEFAULT_LARGE_IMAGE = "switch_default"
 DEFAULT_TIMEOUT_SEC = 20.0
 PROBE_INTERVAL_SEC = 5.0
 DISCORD_RECONNECT_SEC = 10.0
-CONFIG_PATH = Path(__file__).resolve().parent / ".nxrpc_switch.json"
+CONFIG_PATH = Path(__file__).resolve().parent / ".nxrichpresence_switch.json"
+LEGACY_CONFIG_PATH = Path(__file__).resolve().parent / ".nxrpc_switch.json"
 
 OP_HANDSHAKE = 0
 OP_FRAME = 1
@@ -69,7 +75,7 @@ class SwitchPacket:
 def ensure_supported_platform(platform: str | None = None) -> None:
     target = sys.platform if platform is None else platform
     if target == "darwin":
-        raise RuntimeError("macOS is not supported by nxrpc.")
+        raise RuntimeError("macOS is not supported by nxrichpresence.")
 
 
 def sanitize_title(raw: str, max_len: int = 128) -> str:
@@ -95,22 +101,22 @@ def encode_packet(state: int, title_id: int, title_name: str = "") -> bytes:
     if not isinstance(title_id, int) or isinstance(title_id, bool) or not 0 <= title_id <= 0xFFFFFFFFFFFFFFFF:
         raise ProtocolError(f"Invalid title_id: {title_id!r}")
     tid = title_id if state == STATE_PLAYING else 0
-    name_bytes = _utf8_clamped(title_name, NXRPC_MAX_NAME_LEN) if state == STATE_PLAYING else b""
-    padded = name_bytes.ljust(NXRPC_MAX_NAME_LEN, b"\x00")
-    return struct.pack(NXRPC_PACKET_FMT, NXRPC_MAGIC, NXRPC_VERSION, state, tid, len(name_bytes), padded)
+    name_bytes = _utf8_clamped(title_name, NXRP_MAX_NAME_LEN) if state == STATE_PLAYING else b""
+    padded = name_bytes.ljust(NXRP_MAX_NAME_LEN, b"\x00")
+    return struct.pack(NXRP_PACKET_FMT, NXRP_MAGIC, NXRP_VERSION, state, tid, len(name_bytes), padded)
 
 
 def decode_packet(data: bytes) -> SwitchPacket:
-    if not isinstance(data, (bytes, bytearray)) or len(data) != NXRPC_PACKET_SIZE:
+    if not isinstance(data, (bytes, bytearray)) or len(data) != NXRP_PACKET_SIZE:
         raise ProtocolError(f"Invalid packet size: {len(data) if isinstance(data, (bytes, bytearray)) else 'non-bytes'}")
-    magic, version, state, title_id, name_len, raw_name = struct.unpack(NXRPC_PACKET_FMT, data)
-    if magic != NXRPC_MAGIC:
+    magic, version, state, title_id, name_len, raw_name = struct.unpack(NXRP_PACKET_FMT, data)
+    if magic != NXRP_MAGIC:
         raise ProtocolError("Invalid packet magic")
-    if version != NXRPC_VERSION:
+    if version != NXRP_VERSION:
         raise ProtocolError(f"Unsupported protocol version: {version}")
     if state not in VALID_STATES:
         raise ProtocolError(f"Unsupported state value: {state}")
-    if name_len > NXRPC_MAX_NAME_LEN:
+    if name_len > NXRP_MAX_NAME_LEN:
         raise ProtocolError(f"Invalid title byte length: {name_len}")
     if state != STATE_PLAYING:
         return SwitchPacket(state=state, title_id=0, title_name="")
@@ -165,14 +171,33 @@ def load_icons_map(path: Path | None) -> dict[str, str]:
     return result
 
 
-def load_saved_switch_ip(path: Path = CONFIG_PATH) -> str | None:
-    if not path.is_file():
-        return None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return validate_ipv4(data["ip"])
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
+def resolve_large_image(
+    title_id: int,
+    icons_map: dict[str, str],
+    icon_source: str = ICON_SOURCE_TINFOIL,
+) -> str:
+    if title_id <= 0:
+        return DEFAULT_LARGE_IMAGE
+    tid_hex = f"{title_id:016X}"
+    override = icons_map.get(tid_hex)
+    if override is not None:
+        return override
+    if icon_source == ICON_SOURCE_TINFOIL:
+        return TINFOIL_ICON_URL_FMT.format(tid=tid_hex)
+    return DEFAULT_LARGE_IMAGE
+
+
+def load_saved_switch_ip(path: Path | None = None) -> str | None:
+    candidates = [path] if path is not None else [CONFIG_PATH, LEGACY_CONFIG_PATH]
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        try:
+            data = json.loads(candidate.read_text(encoding="utf-8"))
+            return validate_ipv4(data["ip"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return None
 
 
 def build_activity_payload(
@@ -181,14 +206,15 @@ def build_activity_payload(
     state_text: str | None = DEFAULT_STATE_TEXT,
     large_image: str = DEFAULT_LARGE_IMAGE,
 ) -> dict[str, object]:
+    clean_title = sanitize_title(title_name) or "Nintendo Switch"
     activity: dict[str, object] = {
         "type": 0,
         "status_display_type": 2,
-        "details": sanitize_title(title_name) or "Nintendo Switch",
+        "details": clean_title,
         "timestamps": {"start": int(start_epoch)},
         "assets": {
             "large_image": large_image,
-            "large_text": sanitize_title(title_name) or "Nintendo Switch",
+            "large_text": clean_title,
         },
     }
     if state_text and state_text.strip():
@@ -548,11 +574,6 @@ class PresenceTracker:
         self.last_seen_mono = 0.0
 
 
-def _resolve_large_image(title_id: int, icons_map: dict[str, str]) -> str:
-    tid_hex = f"{title_id:016X}"
-    return icons_map.get(tid_hex, DEFAULT_LARGE_IMAGE)
-
-
 def _open_udp_listener(port: int) -> socket.socket:
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -568,6 +589,7 @@ def run_daemon(
     state_text: str,
     timeout_sec: float,
     icons_map: dict[str, str],
+    icon_source: str,
     verbose: bool,
 ) -> int:
     ensure_supported_platform()
@@ -586,7 +608,7 @@ def run_daemon(
         signal.signal(signal.SIGTERM, _handle_stop)
 
     def _log(msg: str) -> None:
-        print(f"[nxrpc] {msg}", flush=True)
+        print(f"[nxrichpresence] {msg}", flush=True)
 
     def _sync_discord(force_clear: bool = False) -> None:
         if not discord.is_connected:
@@ -597,7 +619,7 @@ def run_daemon(
                     title_name=tracker.title_name,
                     start_epoch=tracker.started_epoch,
                     state_text=state_text,
-                    large_image=_resolve_large_image(tracker.title_id, icons_map),
+                    large_image=resolve_large_image(tracker.title_id, icons_map, icon_source),
                 )
                 discord.set_activity(payload)
             else:
@@ -635,7 +657,7 @@ def run_daemon(
             if pinned_ip and (now_mono - last_probe) >= PROBE_INTERVAL_SEC:
                 last_probe = now_mono
                 try:
-                    sock.sendto(NXRPC_PROBE, (pinned_ip, port))
+                    sock.sendto(NXRP_PROBE, (pinned_ip, port))
                 except OSError as exc:
                     if verbose:
                         _log(f"Probe send error to {pinned_ip}:{port}: {exc}")
@@ -691,6 +713,28 @@ def run_daemon(
     return 0
 
 
+def run_discord_self_test(client_id: str, state_text: str, icons_map: dict[str, str], icon_source: str) -> int:
+    ensure_supported_platform()
+    test_tid = 0x0100000000010000
+    discord = DiscordIpcClient(client_id=client_id)
+    discord.connect()
+    try:
+        payload = build_activity_payload(
+            "Super Mario Odyssey (Test)",
+            int(time.time()),
+            state_text=state_text,
+            large_image=resolve_large_image(test_tid, icons_map, icon_source),
+        )
+        discord.set_activity(payload)
+        print("[nxrichpresence] Published 5-second test activity with game cover art to Discord...", flush=True)
+        time.sleep(5.0)
+        discord.clear_activity()
+        print("[nxrichpresence] Cleared test activity.", flush=True)
+    finally:
+        discord.close()
+    return 0
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Lightweight PC CLI for Nintendo Switch LAN Discord Rich Presence (no Nintendo servers).",
@@ -698,18 +742,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--switch-ip",
         default=None,
-        help="Pin & probe a specific Switch IPv4 address (auto-loads .nxrpc_switch.json if present; pass '' for broadcast-only)",
+        help="Pin & probe a specific Switch IPv4 address (auto-loads .nxrichpresence_switch.json if present; pass '' for broadcast-only)",
     )
     parser.add_argument(
         "--port",
         type=int,
-        default=NXRPC_PORT,
-        help=f"UDP port for Switch status packets (default: {NXRPC_PORT})",
+        default=NXRP_PORT,
+        help=f"UDP port for Switch status packets (default: {NXRP_PORT})",
     )
     parser.add_argument(
         "--client-id",
-        default=os.environ.get("NXRPC_DISCORD_CLIENT_ID", DEFAULT_DISCORD_CLIENT_ID),
-        help="Discord Application Client ID (default: built-in or NXRPC_DISCORD_CLIENT_ID env var)",
+        default=os.environ.get("NXRICHPRESENCE_DISCORD_CLIENT_ID", DEFAULT_DISCORD_CLIENT_ID),
+        help="Discord Application Client ID (default: built-in or NXRICHPRESENCE_DISCORD_CLIENT_ID env var)",
     )
     parser.add_argument(
         "--state",
@@ -723,10 +767,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=f"Seconds without Switch heartbeat before clearing Discord status (default: {int(DEFAULT_TIMEOUT_SEC)})",
     )
     parser.add_argument(
+        "--icon-source",
+        choices=(ICON_SOURCE_TINFOIL, ICON_SOURCE_NONE),
+        default=ICON_SOURCE_TINFOIL,
+        help="Cover art source for Title IDs not in --icons (default: tinfoil -> tinfoil.media 512x512 icons; none -> generic Switch icon)",
+    )
+    parser.add_argument(
         "--icons",
         type=Path,
         default=None,
-        help="Optional local JSON file mapping 16-char hex Title ID -> https:// image URL or Discord asset key",
+        help="Optional local JSON file mapping 16-char hex Title ID -> https:// image URL or Discord asset key (overrides --icon-source)",
     )
     parser.add_argument(
         "--test-discord",
@@ -742,34 +792,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
-def run_discord_self_test(client_id: str, state_text: str) -> int:
-    ensure_supported_platform()
-    discord = DiscordIpcClient(client_id=client_id)
-    discord.connect()
-    try:
-        payload = build_activity_payload("Balatro (Test)", int(time.time()), state_text=state_text)
-        discord.set_activity(payload)
-        print("[nxrpc] Published test activity to Discord for 5 seconds...", flush=True)
-        time.sleep(5.0)
-        discord.clear_activity()
-        print("[nxrpc] Cleared test activity.", flush=True)
-    finally:
-        discord.close()
-    return 0
-
-
 def main(argv: list[str] | None = None) -> int:
     try:
         ensure_supported_platform()
         args = parse_args(argv)
+        icons_map = load_icons_map(args.icons)
         if args.test_discord:
-            return run_discord_self_test(args.client_id, args.state)
+            return run_discord_self_test(args.client_id, args.state, icons_map, args.icon_source)
         switch_ip = args.switch_ip
         if switch_ip is None:
             switch_ip = load_saved_switch_ip()
         elif switch_ip.strip() == "":
             switch_ip = None
-        icons_map = load_icons_map(args.icons)
         return run_daemon(
             port=args.port,
             switch_ip=switch_ip,
@@ -777,10 +811,11 @@ def main(argv: list[str] | None = None) -> int:
             state_text=args.state,
             timeout_sec=args.timeout,
             icons_map=icons_map,
+            icon_source=args.icon_source,
             verbose=args.verbose,
         )
     except (RuntimeError, ValueError, OSError) as exc:
-        print(f"nxrpc.py: {exc}", file=sys.stderr)
+        print(f"nxrichpresence.py: {exc}", file=sys.stderr)
         return 1
 
 
