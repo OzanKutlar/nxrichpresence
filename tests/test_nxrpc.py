@@ -183,6 +183,11 @@ class PlatformSecurityTests(unittest.TestCase):
         nxrpc.ensure_supported_platform("win32")
         nxrpc.ensure_supported_platform("linux")
 
+    def test_cli_parses_test_discord_flag(self) -> None:
+        args = nxrpc.parse_args(["--test-discord", "--switch-ip", ""])
+        self.assertTrue(args.test_discord)
+        self.assertEqual(args.switch_ip, "")
+
 
 if __name__ == "__main__":
     unittest.main()

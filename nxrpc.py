@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Minimal zero-dependency PC CLI for Nintendo Switch LAN Discord Rich Presence."""
 
 from __future__ import annotations
@@ -611,8 +610,10 @@ def run_daemon(
     mode_label = f"pinned Switch {pinned_ip}" if pinned_ip else "auto LAN broadcast"
     _log(f"Listening on UDP :{port} ({mode_label}). Press Ctrl+C to quit.")
 
-    last_probe = 0.0
-    last_discord_attempt = 0.0
+    last_probe = -PROBE_INTERVAL_SEC
+    last_discord_attempt = -DISCORD_RECONNECT_SEC
+    last_discord_err = ""
+    seen_switch_ip: str | None = None
     try:
         while running:
             now_mono = time.monotonic()
@@ -621,12 +622,15 @@ def run_daemon(
                 last_discord_attempt = now_mono
                 try:
                     discord.connect()
+                    last_discord_err = ""
                     _log("Connected to local Discord IPC.")
                     if tracker.is_active:
                         _sync_discord()
                 except DiscordIpcError as exc:
-                    if verbose:
-                        _log(f"Waiting for Discord ({exc})")
+                    err_msg = str(exc)
+                    if verbose or err_msg != last_discord_err:
+                        last_discord_err = err_msg
+                        _log(f"Waiting for Discord ({err_msg})")
 
             if pinned_ip and (now_mono - last_probe) >= PROBE_INTERVAL_SEC:
                 last_probe = now_mono
@@ -659,6 +663,10 @@ def run_daemon(
                         if verbose:
                             _log(f"Ignored invalid packet from {sender_ip}: {exc}")
                     else:
+                        if seen_switch_ip != sender_ip:
+                            seen_switch_ip = sender_ip
+                            state_name = {STATE_IDLE: "Home Menu", STATE_PLAYING: "Playing", STATE_SLEEPING: "Sleeping"}[packet.state]
+                            _log(f"Switch reachable at {sender_ip} ({state_name}).")
                         action = tracker.on_packet(packet, time.monotonic(), time.time())
                         if action == "update":
                             _log(f"Playing: {tracker.title_name} ({tracker.title_id:016X}) [from {sender_ip}]")
@@ -720,6 +728,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Optional local JSON file mapping 16-char hex Title ID -> https:// image URL or Discord asset key",
     )
+    parser.add_argument(
+        "--test-discord",
+        action="store_true",
+        help="Publish a 5-second test Rich Presence directly to local Discord IPC and exit",
+    )
     parser.add_argument("-v", "--verbose", action="store_true", help="Print verbose network/IPC diagnostics")
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
@@ -729,10 +742,28 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
+def run_discord_self_test(client_id: str, state_text: str) -> int:
+    ensure_supported_platform()
+    discord = DiscordIpcClient(client_id=client_id)
+    discord.connect()
+    try:
+        payload = build_activity_payload("Balatro (Test)", int(time.time()), state_text=state_text)
+        discord.set_activity(payload)
+        print("[nxrpc] Published test activity to Discord for 5 seconds...", flush=True)
+        time.sleep(5.0)
+        discord.clear_activity()
+        print("[nxrpc] Cleared test activity.", flush=True)
+    finally:
+        discord.close()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         ensure_supported_platform()
         args = parse_args(argv)
+        if args.test_discord:
+            return run_discord_self_test(args.client_id, args.state)
         switch_ip = args.switch_ip
         if switch_ip is None:
             switch_ip = load_saved_switch_ip()

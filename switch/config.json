@@ -3,7 +3,7 @@
   "title_id": "0x4200000000000093",
   "title_id_range_min": "0x4200000000000093",
   "title_id_range_max": "0x4200000000000093",
-  "main_thread_stack_size": "0x00010000",
+  "main_thread_stack_size": "0x00016000",
   "main_thread_priority": 44,
   "default_cpu_id": 3,
   "process_category": 0,
@@ -17,6 +17,7 @@
   "service_access": [
     "bsd:s",
     "bsd:u",
+    "bsdcfg",
     "nifm:s",
     "nifm:u",
     "ns:am",

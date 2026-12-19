@@ -1,4 +1,5 @@
 #include <arpa/inet.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <stdbool.h>
@@ -12,9 +13,10 @@
 
 #include "protocol.h"
 
-#define INNER_HEAP_SIZE     0x20000
+#define INNER_HEAP_SIZE     0x40000
 #define TICK_INTERVAL_NS    (500ULL * 1000ULL * 1000ULL)
 #define HEARTBEAT_TICKS     10
+#define INIT_RETRY_TICKS    10
 #define MAX_PROBES_PER_TICK 4
 #define PEER_TTL_TICKS      120
 #define PSC_MODULE_ID       ((PscPmModuleId)0x4E52)
@@ -63,6 +65,76 @@ void __libnx_initheap(void) {
     fake_heap_end   = inner_heap + sizeof(inner_heap);
 }
 
+static bool init_socket_service(void) {
+    if (g_socket_ready) {
+        return true;
+    }
+    static const SocketInitConfig sys_conf = {
+        .tcp_tx_buf_size     = 0x800,
+        .tcp_rx_buf_size     = 0x1000,
+        .tcp_tx_buf_max_size = 0x2EE0,
+        .tcp_rx_buf_max_size = 0x2EE0,
+        .udp_tx_buf_size     = 0x1000,
+        .udp_rx_buf_size     = 0x1000,
+        .sb_efficiency       = 4,
+        .num_bsd_sessions    = 3,
+        .bsd_service_type    = BsdServiceType_System,
+    };
+    if (R_SUCCEEDED(socketInitialize(&sys_conf))) {
+        g_socket_ready = true;
+        return true;
+    }
+    static const SocketInitConfig user_conf = {
+        .tcp_tx_buf_size     = 0x800,
+        .tcp_rx_buf_size     = 0x1000,
+        .tcp_tx_buf_max_size = 0x2EE0,
+        .tcp_rx_buf_max_size = 0x2EE0,
+        .udp_tx_buf_size     = 0x1000,
+        .udp_rx_buf_size     = 0x1000,
+        .sb_efficiency       = 4,
+        .num_bsd_sessions    = 3,
+        .bsd_service_type    = BsdServiceType_User,
+    };
+    if (R_SUCCEEDED(socketInitialize(&user_conf))) {
+        g_socket_ready = true;
+        return true;
+    }
+    return false;
+}
+
+static void init_runtime_services(void) {
+    if (!g_nifm_ready) {
+        g_nifm_ready = R_SUCCEEDED(nifmInitialize(NifmServiceType_System)) ||
+                       R_SUCCEEDED(nifmInitialize(NifmServiceType_User));
+    }
+    if (!g_socket_ready) {
+        (void)init_socket_service();
+    }
+    if (!g_pmdmnt_ready) {
+        g_pmdmnt_ready = R_SUCCEEDED(pmdmntInitialize());
+    }
+    if (!g_ns_ready) {
+        g_ns_ready = R_SUCCEEDED(nsInitialize());
+    }
+    if (!g_set_ready) {
+        g_set_ready = R_SUCCEEDED(setInitialize());
+    }
+    if (!g_pscm_ready) {
+        g_pscm_ready = R_SUCCEEDED(pscmInitialize());
+    }
+}
+
+static void retry_missing_services(void) {
+    if (g_nifm_ready && g_socket_ready && g_pmdmnt_ready && g_ns_ready && g_set_ready) {
+        return;
+    }
+    if (R_FAILED(smInitialize())) {
+        return;
+    }
+    init_runtime_services();
+    smExit();
+}
+
 void __appInit(void) {
     Result rc = smInitialize();
     if (R_FAILED(rc)) {
@@ -78,25 +150,7 @@ void __appInit(void) {
         setsysExit();
     }
 
-    g_nifm_ready = R_SUCCEEDED(nifmInitialize(NifmServiceType_System));
-
-    static const SocketInitConfig sock_conf = {
-        .tcp_tx_buf_size     = 0x800,
-        .tcp_rx_buf_size     = 0x800,
-        .tcp_tx_buf_max_size = 0x800,
-        .tcp_rx_buf_max_size = 0x800,
-        .udp_tx_buf_size     = 0x1000,
-        .udp_rx_buf_size     = 0x1000,
-        .sb_efficiency       = 2,
-        .num_bsd_sessions    = 1,
-        .bsd_service_type    = BsdServiceType_System,
-    };
-    g_socket_ready = R_SUCCEEDED(socketInitialize(&sock_conf));
-    g_pmdmnt_ready = R_SUCCEEDED(pmdmntInitialize());
-    g_ns_ready     = R_SUCCEEDED(nsInitialize());
-    g_set_ready    = R_SUCCEEDED(setInitialize());
-    g_pscm_ready   = R_SUCCEEDED(pscmInitialize());
-
+    init_runtime_services();
     smExit();
 }
 
@@ -166,15 +220,33 @@ static void init_psc_monitor(void) {
     }
 }
 
-static bool is_network_connected(void) {
+static bool get_lan_ipv4(u32 *out_ip, u32 *out_mask) {
     if (!g_nifm_ready) {
         return false;
+    }
+    u32 ip = 0, mask = 0, gw = 0, dns1 = 0, dns2 = 0;
+    if (R_SUCCEEDED(nifmGetCurrentIpConfigInfo(&ip, &mask, &gw, &dns1, &dns2)) && ip != 0) {
+        if (out_ip != NULL) *out_ip = ip;
+        if (out_mask != NULL) *out_mask = mask;
+        return true;
     }
     NifmInternetConnectionType conn_type;
     u32 wifi_strength = 0;
     NifmInternetConnectionStatus status = NifmInternetConnectionStatus_ConnectingUnknown1;
-    Result rc = nifmGetInternetConnectionStatus(&conn_type, &wifi_strength, &status);
-    return R_SUCCEEDED(rc) && status == NifmInternetConnectionStatus_Connected;
+    if (R_SUCCEEDED(nifmGetInternetConnectionStatus(&conn_type, &wifi_strength, &status)) &&
+        status == NifmInternetConnectionStatus_Connected) {
+        if (out_ip != NULL) *out_ip = 0;
+        if (out_mask != NULL) *out_mask = 0;
+        return true;
+    }
+    return false;
+}
+
+static void close_udp_socket(int *fd) {
+    if (fd != NULL && *fd >= 0) {
+        close(*fd);
+        *fd = -1;
+    }
 }
 
 static int open_udp_socket(void) {
@@ -201,7 +273,10 @@ static int open_udp_socket(void) {
     bind_addr.sin_family = AF_INET;
     bind_addr.sin_port = htons(NXRPC_PORT);
     bind_addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    (void)bind(fd, (struct sockaddr *)&bind_addr, sizeof(bind_addr));
+    if (bind(fd, (struct sockaddr *)&bind_addr, sizeof(bind_addr)) < 0) {
+        close(fd);
+        return -1;
+    }
 
     return fd;
 }
@@ -262,16 +337,18 @@ static bool poll_running_app(RunningApp *app) {
     return (prev_state != app->state || prev_tid != app->tid);
 }
 
-static void send_packet_to_addr(int fd, const uint8_t pkt[NXRPC_PACKET_SIZE], const struct sockaddr_in *dst) {
+static bool send_packet_to_addr(int fd, const uint8_t pkt[NXRPC_PACKET_SIZE], const struct sockaddr_in *dst) {
     if (fd < 0 || dst == NULL) {
-        return;
+        return false;
     }
-    (void)sendto(fd, pkt, NXRPC_PACKET_SIZE, 0, (const struct sockaddr *)dst, sizeof(*dst));
+    ssize_t sent = sendto(fd, pkt, NXRPC_PACKET_SIZE, 0, (const struct sockaddr *)dst, sizeof(*dst));
+    return sent == NXRPC_PACKET_SIZE;
 }
 
-static void broadcast_packet(int fd, const uint8_t pkt[NXRPC_PACKET_SIZE], const LastPeer *peer) {
-    if (fd < 0 || !is_network_connected()) {
-        return;
+static bool broadcast_packet(int fd, const uint8_t pkt[NXRPC_PACKET_SIZE], const LastPeer *peer) {
+    u32 ip = 0, mask = 0;
+    if (fd < 0 || !get_lan_ipv4(&ip, &mask)) {
+        return false;
     }
 
     struct sockaddr_in dst;
@@ -279,25 +356,22 @@ static void broadcast_packet(int fd, const uint8_t pkt[NXRPC_PACKET_SIZE], const
     dst.sin_family = AF_INET;
     dst.sin_port = htons(NXRPC_PORT);
 
-    u32 ip = 0, mask = 0, gw = 0, dns1 = 0, dns2 = 0;
-    bool sent_subnet = false;
-    if (R_SUCCEEDED(nifmGetCurrentIpConfigInfo(&ip, &mask, &gw, &dns1, &dns2)) &&
-        ip != 0 && mask != 0 && mask != 0xFFFFFFFFu) {
+    bool any_ok = false;
+    if (ip != 0 && mask != 0 && mask != 0xFFFFFFFFu) {
         u32 subnet_bcast = ip | ~mask;
         if (subnet_bcast != htonl(INADDR_BROADCAST)) {
             dst.sin_addr.s_addr = subnet_bcast;
-            send_packet_to_addr(fd, pkt, &dst);
-            sent_subnet = true;
+            any_ok |= send_packet_to_addr(fd, pkt, &dst);
         }
     }
 
     dst.sin_addr.s_addr = htonl(INADDR_BROADCAST);
-    send_packet_to_addr(fd, pkt, &dst);
+    any_ok |= send_packet_to_addr(fd, pkt, &dst);
 
     if (peer != NULL && peer->valid) {
-        send_packet_to_addr(fd, pkt, &peer->addr);
+        any_ok |= send_packet_to_addr(fd, pkt, &peer->addr);
     }
-    (void)sent_subnet;
+    return any_ok;
 }
 
 static void handle_udp_probes(int fd, const uint8_t pkt[NXRPC_PACKET_SIZE], LastPeer *peer) {
@@ -310,7 +384,7 @@ static void handle_udp_probes(int fd, const uint8_t pkt[NXRPC_PACKET_SIZE], Last
         struct sockaddr_in src;
         socklen_t src_len = sizeof(src);
         memset(&src, 0, sizeof(src));
-        ssize_t n = recvfrom(fd, buf, sizeof(buf), 0, (struct sockaddr *)&src, &src_len);
+        ssize_t n = recvfrom(fd, buf, sizeof(buf), MSG_DONTWAIT, (struct sockaddr *)&src, &src_len);
         if (n <= 0) {
             break;
         }
@@ -318,7 +392,7 @@ static void handle_udp_probes(int fd, const uint8_t pkt[NXRPC_PACKET_SIZE], Last
             src.sin_family == AF_INET &&
             src.sin_port != 0 &&
             memcmp(buf, NXRPC_PROBE, NXRPC_PROBE_LEN) == 0) {
-            send_packet_to_addr(fd, pkt, &src);
+            (void)send_packet_to_addr(fd, pkt, &src);
             if (peer != NULL) {
                 peer->valid = true;
                 peer->ttl_ticks = PEER_TTL_TICKS;
@@ -334,7 +408,7 @@ int main(int argc, char *argv[]) {
 
     init_psc_monitor();
 
-    int sock = open_udp_socket();
+    int sock = -1;
     RunningApp app;
     memset(&app, 0, sizeof(app));
     LastPeer peer;
@@ -344,20 +418,31 @@ int main(int argc, char *argv[]) {
     nxrpc_encode_packet(pkt, NXRPC_STATE_IDLE, 0, NULL);
 
     uint32_t ticks_since_bcast = HEARTBEAT_TICKS;
+    uint32_t ticks_since_retry = INIT_RETRY_TICKS;
+    uint32_t send_failures = 0;
 
     while (true) {
         if (g_woke_up) {
             g_woke_up = false;
             g_asleep = false;
-            if (sock < 0) {
-                sock = open_udp_socket();
-            }
+            close_udp_socket(&sock);
             ticks_since_bcast = HEARTBEAT_TICKS;
+            send_failures = 0;
         }
 
         if (!g_asleep) {
-            if (sock < 0 && is_network_connected()) {
+            ticks_since_retry++;
+            if (ticks_since_retry >= INIT_RETRY_TICKS) {
+                retry_missing_services();
+                ticks_since_retry = 0;
+            }
+
+            bool lan_up = get_lan_ipv4(NULL, NULL);
+            if (lan_up && sock < 0) {
                 sock = open_udp_socket();
+                send_failures = 0;
+            } else if (!lan_up && sock >= 0) {
+                close_udp_socket(&sock);
             }
 
             bool changed = poll_running_app(&app);
@@ -366,8 +451,16 @@ int main(int argc, char *argv[]) {
             handle_udp_probes(sock, pkt, &peer);
 
             ticks_since_bcast++;
-            if (changed || ticks_since_bcast >= HEARTBEAT_TICKS) {
-                broadcast_packet(sock, pkt, &peer);
+            if (lan_up && sock >= 0 && (changed || ticks_since_bcast >= HEARTBEAT_TICKS)) {
+                if (broadcast_packet(sock, pkt, &peer)) {
+                    send_failures = 0;
+                } else {
+                    send_failures++;
+                    if (send_failures >= 3) {
+                        close_udp_socket(&sock);
+                        send_failures = 0;
+                    }
+                }
                 ticks_since_bcast = 0;
             }
 
@@ -387,15 +480,14 @@ int main(int argc, char *argv[]) {
             g_sleep_pending = false;
             uint8_t sleep_pkt[NXRPC_PACKET_SIZE];
             nxrpc_encode_packet(sleep_pkt, NXRPC_STATE_SLEEPING, 0, NULL);
-            broadcast_packet(sock, sleep_pkt, &peer);
-            broadcast_packet(sock, sleep_pkt, &peer);
+            (void)broadcast_packet(sock, sleep_pkt, &peer);
+            (void)broadcast_packet(sock, sleep_pkt, &peer);
+            close_udp_socket(&sock);
             g_asleep = true;
             ueventSignal(&g_sleep_prep_done);
         }
     }
 
-    if (sock >= 0) {
-        close(sock);
-    }
+    close_udp_socket(&sock);
     return 0;
 }
