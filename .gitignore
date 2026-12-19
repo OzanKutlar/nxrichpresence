@@ -1,0 +1,26 @@
+# Build & packaging artifacts
+build/
+dist/
+switch/build/
+switch/*.nsp
+switch/*.nso
+switch/*.npdm
+switch/*.elf
+switch/*.map
+switch/*.lst
+*.zip
+
+# Local Switch IP config
+.nxrpc_switch.json
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Editors & OS
+.vscode/
+.idea/
+Thumbs.db
