@@ -12,6 +12,7 @@ Ultra-lightweight Nintendo Switch to Discord Rich Presence tool:
 1. **`switch/` (Atmosphere Sysmodule, TID `4200000000000093`)**
    - Pure C, links only `-lnx`, least-privilege NPDM (no SD card permissions, minimal syscalls & services).
    - Broadcasts a fixed 274-byte UDP packet (`NXRP01`) on LAN port `5489` whenever your running game changes, when the Switch enters sleep (`psc:m`), and every 5 seconds as a heartbeat.
+   - Automatically ignores Homebrew App-Mode (Atmosphere HBL title override) launches via `pm:dmnt` so running Homebrew Menu or `.nro` apps over a donor game reports Idle instead of that game.
    - Also answers direct unicast `NXRP0?` UDP probes if your router blocks LAN broadcasts.
 2. **`nxrichpresence.py` (Single-File PC CLI)**
    - Listens on UDP port `5489` (or pins & probes `--switch-ip`), updates local Discord Rich Presence (`Playing <Game Name>` + game cover art + elapsed timer), and clears presence automatically on Home Menu, sleep, heartbeat timeout, or `Ctrl+C`.

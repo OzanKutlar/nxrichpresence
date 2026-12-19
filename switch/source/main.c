@@ -21,6 +21,7 @@
 #define PEER_TTL_TICKS      120
 #define PSC_MODULE_ID       ((PscPmModuleId)0x4E52)
 #define SLEEP_PREP_WAIT_NS  (3ULL * 1000ULL * 1000ULL * 1000ULL)
+#define ATMOSPHERE_PMDMNT_CMD_GET_PROCESS_INFO 65000
 
 u32 __nx_applet_type = AppletType_None;
 u32 __nx_fs_num_sessions = 0;
@@ -45,8 +46,27 @@ static UEvent g_psc_wake_main;
 static UEvent g_sleep_prep_done;
 
 typedef struct {
+    u64 program_id;
+    u8  storage_id;
+    u8  pad[7];
+    u64 keys_held;
+    u64 flags;
+} AtmosphereProcessInfoOut;
+
+_Static_assert(sizeof(AtmosphereProcessInfoOut) == 32,
+               "AtmosphereProcessInfoOut must match Atmosphere pm:dmnt cmd 65000 layout");
+
+typedef enum {
+    HBL_QUERY_OK = 0,
+    HBL_QUERY_MISMATCH = 1,
+    HBL_QUERY_UNSUPPORTED = 2
+} HblQueryResult;
+
+typedef struct {
     uint8_t state;
+    uint64_t pid;
     uint64_t tid;
+    bool is_hbl;
     char name[NXRP_MAX_NAME_LEN + 1];
 } RunningApp;
 
@@ -307,22 +327,80 @@ static void lookup_title_name(uint64_t tid, char out_name[NXRP_MAX_NAME_LEN + 1]
     snprintf(out_name, NXRP_MAX_NAME_LEN + 1, "Switch Title (%016llX)", (unsigned long long)tid);
 }
 
+static void reset_running_app(RunningApp *app) {
+    app->state = NXRP_STATE_IDLE;
+    app->pid = 0;
+    app->tid = 0;
+    app->is_hbl = false;
+    app->name[0] = '\0';
+}
+
+static HblQueryResult query_hbl_override(u64 pid, u64 expected_tid, bool *out_is_hbl) {
+    if (!g_pmdmnt_ready || pid == 0 || out_is_hbl == NULL) {
+        return HBL_QUERY_UNSUPPORTED;
+    }
+
+    Service *pm_srv = pmdmntGetServiceSession();
+    if (pm_srv == NULL) {
+        return HBL_QUERY_UNSUPPORTED;
+    }
+
+    Handle proc_handle = INVALID_HANDLE;
+    AtmosphereProcessInfoOut info;
+    memset(&info, 0, sizeof(info));
+
+    Result rc = serviceDispatchInOut(
+        pm_srv,
+        ATMOSPHERE_PMDMNT_CMD_GET_PROCESS_INFO,
+        pid,
+        info,
+        .out_handle_attrs = { SfOutHandleAttr_HipcCopy },
+        .out_handles = &proc_handle
+    );
+    if (R_SUCCEEDED(rc) && proc_handle != INVALID_HANDLE) {
+        svcCloseHandle(proc_handle);
+    }
+    if (R_FAILED(rc)) {
+        return HBL_QUERY_UNSUPPORTED;
+    }
+    if (info.program_id != expected_tid) {
+        return HBL_QUERY_MISMATCH;
+    }
+
+    *out_is_hbl = nxrp_is_hbl_override_flags(info.flags) != 0;
+    return HBL_QUERY_OK;
+}
+
 static bool poll_running_app(RunningApp *app) {
     uint64_t prev_tid = app->tid;
     uint8_t prev_state = app->state;
 
     if (!g_pmdmnt_ready) {
-        app->state = NXRP_STATE_IDLE;
-        app->tid = 0;
-        app->name[0] = '\0';
+        reset_running_app(app);
         return (prev_state != app->state || prev_tid != app->tid);
     }
 
     u64 pid = 0;
     u64 tid = 0;
     if (R_FAILED(pmdmntGetApplicationProcessId(&pid)) ||
+        pid == 0 ||
         R_FAILED(pmdmntGetProgramId(&tid, pid)) ||
         tid == 0) {
+        reset_running_app(app);
+        return (prev_state != app->state || prev_tid != app->tid);
+    }
+
+    if (pid != app->pid) {
+        bool is_hbl = false;
+        HblQueryResult qres = query_hbl_override(pid, tid, &is_hbl);
+        if (qres == HBL_QUERY_MISMATCH) {
+            return false;
+        }
+        app->pid = pid;
+        app->is_hbl = (qres == HBL_QUERY_OK) && is_hbl;
+    }
+
+    if (app->is_hbl) {
         app->state = NXRP_STATE_IDLE;
         app->tid = 0;
         app->name[0] = '\0';

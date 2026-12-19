@@ -76,6 +76,42 @@ class CProtocolParityTests(unittest.TestCase):
         self.assertEqual(p3.state, nxrichpresence.STATE_PLAYING)
         self.assertEqual(p3.title_name, "\u30bc" * 85)
 
+    def test_c_hbl_override_flag_helper(self) -> None:
+        cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+        if not cc:
+            self.skipTest("No host C compiler found (cc/gcc/clang); skipping C flag check")
+
+        harness = r"""
+#include <stdio.h>
+#include <stdint.h>
+#include "protocol.h"
+
+int main(void) {
+    uint64_t cases[4] = {
+        0ULL,
+        NXRP_ATMOSPHERE_OVERRIDE_FLAG_HBL,
+        (1ULL << 1),
+        NXRP_ATMOSPHERE_OVERRIDE_FLAG_HBL | (1ULL << 1)
+    };
+    for (int i = 0; i < 4; i++) {
+        putchar(nxrp_is_hbl_override_flags(cases[i]) ? '1' : '0');
+    }
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            src = tmp_path / "hbl_flags.c"
+            exe = tmp_path / ("hbl_flags.exe" if Path(cc).suffix.lower() == ".exe" else "hbl_flags")
+            src.write_text(harness, encoding="utf-8")
+            subprocess.run(
+                [cc, "-std=c11", "-Wall", "-Wextra", "-Werror", f"-I{PROTOCOL_DIR}", str(src), "-o", str(exe)],
+                check=True,
+            )
+            out = subprocess.run([str(exe)], check=True, capture_output=True).stdout
+
+        self.assertEqual(out, b"0101")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,6 +15,8 @@
 #define NXRP_HEADER_SIZE  18
 #define NXRP_PACKET_SIZE  (NXRP_HEADER_SIZE + NXRP_MAX_NAME_LEN)
 
+#define NXRP_ATMOSPHERE_OVERRIDE_FLAG_HBL (1ULL << 0)
+
 enum NxrpState {
     NXRP_STATE_IDLE     = 0,
     NXRP_STATE_PLAYING  = 1,
@@ -95,6 +97,10 @@ static inline void nxrp_encode_packet(uint8_t out[NXRP_PACKET_SIZE],
     if (nlen > 0) {
         memcpy(out + NXRP_HEADER_SIZE, name, nlen);
     }
+}
+
+static inline int nxrp_is_hbl_override_flags(uint64_t override_flags) {
+    return (override_flags & NXRP_ATMOSPHERE_OVERRIDE_FLAG_HBL) != 0u;
 }
 
 #endif /* NXRICHPRESENCE_PROTOCOL_H */
